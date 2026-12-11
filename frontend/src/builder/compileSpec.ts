@@ -60,6 +60,36 @@ function titleCaseWord(word: string): string {
   return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
 }
 
+const ACTOR_OVERRIDES: Record<string, string> = {
+  analyze: 'Analyzer',
+  analyse: 'Analyser',
+  triage: 'Triage Agent',
+  monitor: 'Monitor',
+  answer: 'Assistant',
+  help: 'Assistant',
+  route: 'Router',
+};
+
+/** "summarizes" -> "Summarizer", "checks" -> "Checker". */
+function toActorNoun(verb: string): string | null {
+  let base = verb.toLowerCase();
+  if (base.length < 3) return null;
+  if (base.endsWith('ies')) base = `${base.slice(0, -3)}y`;
+  else if (/(?:ss|sh|ch|x|z)es$/.test(base)) base = base.slice(0, -2);
+  else if (base.endsWith('s') && !base.endsWith('ss')) base = base.slice(0, -1);
+  if (ACTOR_OVERRIDES[base]) return ACTOR_OVERRIDES[base];
+  if (base.endsWith('e')) return `${base}r`;
+  if (base.endsWith('y')) return `${base.slice(0, -1)}ier`;
+  return `${base}er`;
+}
+
+function singularize(word: string): string {
+  if (/ies$/i.test(word)) return word.replace(/ies$/i, 'y');
+  if (/(?:ss|us|is)$/i.test(word)) return word;
+  if (/s$/i.test(word) && word.length > 3) return word.slice(0, -1);
+  return word;
+}
+
 export function deriveAgentName(rawText: string): string {
   const normalized = rawText
     .replace(/[^a-zA-Z0-9\s-]/g, ' ')
@@ -95,6 +125,23 @@ export function deriveAgentName(rawText: string): string {
     const combined = [...prefixWords.slice(-3), roleWord];
     if (combined.length >= 2) {
       return combined.map(titleCaseWord).join(' ');
+    }
+  }
+
+  // "Agent that summarizes credit reports" -> "Credit Report Summarizer"
+  const actorMatch = stripped.match(
+    /^(?:(?:an?|the)\s+)?(?:agent|service|assistant|bot|tool)\s+(?:that|which|to|for)\s+([a-zA-Z]+)\s+((?:[a-zA-Z0-9-]+\s*){1,3})/i
+  );
+  if (actorMatch) {
+    const actor = toActorNoun(actorMatch[1]);
+    const objectWords = actorMatch[2]
+      .trim()
+      .split(/\s+/)
+      .filter((w) => !STOPWORDS.has(w.toLowerCase()))
+      .slice(0, 2);
+    if (actor && objectWords.length > 0) {
+      objectWords[objectWords.length - 1] = singularize(objectWords[objectWords.length - 1]);
+      return [...objectWords, actor].map(titleCaseWord).join(' ');
     }
   }
 

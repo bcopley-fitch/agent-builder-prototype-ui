@@ -5,19 +5,31 @@ import {
   type BuildEvent,
   type BuildResult,
   type BuildStage,
-  type CollaboratorAgentSpec,
-  type PromptTemplateSpec,
-  type SkillSpec,
-  type ToolSpec,
 } from '../builder/client';
 import { compileSpec, deriveAgentName, extractPromptVariables, toKebabSlug } from '../builder/compileSpec';
 import { BUILDER_MODE, MOCK_TRANSPORT, type BuilderMode, type MockTransport } from '../builder/config';
 import { createInitialSpec, type StarterExample } from '../builder/fixtures';
-import type { HubCatalogItem } from '../hub/catalog';
+import {
+  answerFor,
+  extractIntentFromBrief,
+  FIELD_LABELS,
+  planClarifyingQuestions,
+  selectedHubIds,
+  type ClarifyingCard,
+} from '../conversation/clarify';
+import { detectDomain } from '../conversation/domain';
+import { interpretFollowUp, missingItems, type ChangeNote } from '../conversation/followUp';
+import { applyHubItem, selectedComponentIds, type SpecSection } from '../conversation/hub';
+import { appendClause, draftInstructions, sentenceCase } from '../conversation/instructions';
+import { HUB_CATALOG, type HubCatalogItem } from '../hub/catalog';
 import { computeHubSuggestions, type HubSuggestion } from '../hub/suggestions';
+
+export type { ClarifyingCard } from '../conversation/clarify';
+export type { SpecSection } from '../conversation/hub';
 
 export type ThemeMode = 'dark' | 'light';
 export type StudioView = 'authoring' | 'review' | 'build';
+export type WorkspaceTab = 'spec' | 'code';
 export type LifecycleState = 'in_process' | 'building' | 'built' | 'failed';
 export type BuildState =
   | 'empty'
@@ -33,15 +45,13 @@ export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
-}
-
-export interface ClarifyingCard {
-  id: string;
-  field: 'task' | 'audience' | 'outputs' | 'boundaries' | 'tools';
-  question: string;
-  options: string[];
-  selectedOption: string;
-  customText: string;
+  /** Question/answer pairs, shown instead of a run-on sentence. */
+  recap?: Array<{ label: string; value: string }>;
+  /** What this turn changed in the spec (clickable chips). */
+  changes?: ChangeNote[];
+  /** Spec before this turn, so the change can be undone. */
+  undoSpec?: AgentSpec;
+  undone?: boolean;
 }
 
 export interface RawFrameEntry {
@@ -65,101 +75,6 @@ function applyThemeToDocument(theme: ThemeMode): void {
   }
 }
 
-function classifyQuestionField(
-  question: string,
-  fallbackIndex: number
-): ClarifyingCard['field'] {
-  const lower = question.toLowerCase();
-  if (/\b(consumer|audience|who|downstream|caller|pipeline)\b/.test(lower)) return 'audience';
-  if (/\b(output|format|json|schema|latency|emit|return)\b/.test(lower)) return 'outputs';
-  if (/\b(boundar|prohibit|refuse|escalat|off-limits|strict|approval)\b/.test(lower)) return 'boundaries';
-  if (/\b(tool|data source|connector|web search|file reader|lookup)\b/.test(lower)) return 'tools';
-  if (/\b(task|objective|goal|perform)\b/.test(lower)) return 'task';
-  const order: ClarifyingCard['field'][] = ['task', 'audience', 'outputs', 'boundaries', 'tools'];
-  return order[fallbackIndex % order.length];
-}
-
-function buildClarifyingCards(rawQuestions: string[], basePrompt: string): ClarifyingCard[] {
-  const cleanBrief = basePrompt.trim().replace(/\s+/g, ' ');
-  const briefLabel = cleanBrief.length > 90 ? `${cleanBrief.slice(0, 87)}...` : cleanBrief;
-  const derivedLabel = deriveAgentName(cleanBrief);
-
-  const optionsByField: Record<
-    ClarifyingCard['field'],
-    { defaultQ: string; options: string[] }
-  > = {
-    task: {
-      defaultQ: 'Confirm or narrow the primary task for this agent:',
-      options: cleanBrief
-        ? [
-            `Use prompt goal: "${briefLabel}"`,
-            `${derivedLabel} · single request-response API lookup`,
-            `${derivedLabel} · multi-step workflow with enrichment`,
-          ]
-        : [
-            'Single request-response API lookup',
-            'Analyze payloads and return structured JSON',
-            'Validate compliance against policy rules',
-          ],
-    },
-    audience: {
-      defaultQ: 'Who or what downstream system consumes the agent API?',
-      options: [
-        'Internal microservice webhook',
-        'Operations triage pipeline',
-        'Scheduled batch reporting job',
-      ],
-    },
-    outputs: {
-      defaultQ: 'What structured JSON output format and latency target should /invoke guarantee?',
-      options: [
-        'Strict JSON response (< 2s low-latency lookup)',
-        'Structured JSON summary with source citations (< 5s)',
-        'Batch JSON report payload with confidence flags',
-      ],
-    },
-    boundaries: {
-      defaultQ: 'What operational boundaries must the agent enforce?',
-      options: [
-        'Read-only analysis; never mutate external state',
-        'Escalate high-risk actions for human approval',
-        'Cite only tool-verified data; never fabricate',
-      ],
-    },
-    tools: {
-      defaultQ: 'Which external tools or data sources should this agent request?',
-      options: [
-        'Enterprise Web Search for live external data',
-        'Enterprise Data Lookup for internal records',
-        'No external tools needed right now',
-      ],
-    },
-  };
-
-  const questionsToRender =
-    rawQuestions.length > 0
-      ? rawQuestions
-      : [
-          optionsByField.task.defaultQ,
-          optionsByField.audience.defaultQ,
-          optionsByField.outputs.defaultQ,
-          optionsByField.boundaries.defaultQ,
-        ];
-
-  return questionsToRender.map((qText, idx) => {
-    const field = classifyQuestionField(qText, idx);
-    const preset = optionsByField[field];
-    return {
-      id: `clarify-${idx + 1}-${Date.now()}`,
-      field,
-      question: qText || preset.defaultQ,
-      options: preset.options,
-      selectedOption: preset.options[0],
-      customText: '',
-    };
-  });
-}
-
 function syncVariables(promptText: string, existing: Record<string, string>): Record<string, string> {
   const keys = extractPromptVariables(promptText);
   const next: Record<string, string> = {};
@@ -169,13 +84,59 @@ function syncVariables(promptText: string, existing: Record<string, string>): Re
   return next;
 }
 
-function collectSelectedHubIds(spec: AgentSpec): string[] {
-  return [
-    ...spec.tools.map((t) => t.id),
-    ...spec.skills.map((s) => s.id),
-    ...spec.collaboratorAgents.map((a) => a.id),
-    ...spec.prompts.map((p) => p.id),
-  ];
+/** Hub suggestions, ranked so the components that fit the agent's domain come first. */
+function rankedSuggestions(
+  context: string,
+  spec: AgentSpec,
+  dismissed: string[],
+  opts: { skipTools?: boolean } = {}
+): HubSuggestion[] {
+  const domain = detectDomain(`${context} ${spec.intent.businessTask}`);
+  const rank = (id: string) => {
+    const i = domain.hubIds.indexOf(id);
+    return i === -1 ? 99 : i;
+  };
+  return computeHubSuggestions(`${context} ${spec.intent.businessTask}`, selectedComponentIds(spec))
+    .filter((s) => !dismissed.includes(s.item.id))
+    .filter((s) => !(opts.skipTools && s.item.type === 'tool'))
+    .sort((a, b) => rank(a.item.id) - rank(b.item.id));
+}
+
+let msgCounter = 0;
+function msgId(prefix: 'u' | 'a'): string {
+  msgCounter += 1;
+  return `${prefix}-${Date.now()}-${msgCounter}`;
+}
+
+/** Fill the parts of a spec a brief can tell us, without generic filler. */
+function draftFromBrief(base: AgentSpec, brief: string, slugLocked: boolean): AgentSpec {
+  const next = cloneSpec(base);
+  const profile = detectDomain(brief);
+  const extracted = extractIntentFromBrief(brief);
+  if (!next.name) {
+    next.name = deriveAgentName(brief);
+    if (!slugLocked) next.slug = toKebabSlug(next.name);
+  }
+  if (!next.description) next.description = sentenceCase(brief).slice(0, 180);
+  if (!next.intent.businessTask) next.intent.businessTask = sentenceCase(brief);
+  if (!next.intent.audience && extracted.audience) next.intent.audience = extracted.audience;
+  if (!next.intent.expectedOutputs && extracted.expectedOutputs) next.intent.expectedOutputs = extracted.expectedOutputs;
+  if (!next.intent.boundaries && extracted.boundaries) next.intent.boundaries = extracted.boundaries;
+  if (!next.systemPrompt) {
+    next.systemPrompt = draftInstructions(next, profile);
+    next.promptVariables = syncVariables(next.systemPrompt, next.promptVariables);
+  }
+  return next;
+}
+
+function draftReply(spec: AgentSpec, wired: string[]): string {
+  const open = missingItems(spec).filter((m) => !m.includes('optional'));
+  const wiredNote = wired.length > 0 ? ` and requested ${wired.join(', ')}` : '';
+  const openNote =
+    open.length > 0
+      ? ` Still open: ${open.join(', ')}. Pick a suggestion below or just tell me.`
+      : ' Everything required is in place: refine anything you like, then Review and build.';
+  return `Here is a first draft of ${spec.name}. I filled in the task and instructions${wiredNote}.${openNote}`;
 }
 
 export function computeSpecDiff(prev: AgentSpec | null, curr: AgentSpec): SpecDiffItem[] {
@@ -251,7 +212,11 @@ interface StudioState {
   suggestions: HubSuggestion[];
   wiredIds: string[];
   dismissedIds: string[];
+  /** The author already chose data sources, so tool suggestions stop. */
+  toolsDecided: boolean;
   touchedSections: Record<string, number>;
+  /** Latest section the conversation pointed at; the workspace scrolls to it. */
+  focusRequest: { section: SpecSection; ts: number } | null;
 
   buildState: BuildState;
   currentStage: BuildStage | null;
@@ -267,8 +232,8 @@ interface StudioState {
 
   hubDrawerOpen: boolean;
   developerOpen: boolean;
-  showFineGrainPanel: boolean;
-  activeChatTopic: string | null;
+  runSettingsOpen: boolean;
+  workspaceTab: WorkspaceTab;
 
   toggleTheme: () => void;
   setBuilderMode: (mode: BuilderMode) => void;
@@ -278,9 +243,9 @@ interface StudioState {
   setView: (view: StudioView) => void;
   setHubDrawerOpen: (open: boolean) => void;
   setDeveloperOpen: (open: boolean) => void;
-  setShowFineGrainPanel: (open: boolean) => void;
-  toggleFineGrainPanel: () => void;
-  setActiveChatTopic: (topic: string | null) => void;
+  setRunSettingsOpen: (open: boolean) => void;
+  setWorkspaceTab: (tab: WorkspaceTab) => void;
+  focusSection: (section: SpecSection) => void;
 
   updateSpec: (updater: (draft: AgentSpec) => AgentSpec, touchedSection?: string) => void;
   updateName: (name: string) => void;
@@ -292,7 +257,8 @@ interface StudioState {
   submitConversationPrompt: (text: string) => Promise<void>;
   selectClarifyOption: (cardId: string, option: string) => void;
   setClarifyCustomText: (cardId: string, text: string) => void;
-  submitClarifyingAnswers: (acceptSuggestionsOnly?: boolean) => Promise<void>;
+  submitClarifyingAnswers: (useRecommended?: boolean) => Promise<void>;
+  undoMessage: (messageId: string) => void;
 
   addHubComponent: (item: HubCatalogItem, pinnedVersion: string) => void;
   dismissSuggestion: (itemId: string) => void;
@@ -328,7 +294,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   suggestions: [],
   wiredIds: [],
   dismissedIds: [],
+  toolsDecided: false,
   touchedSections: {},
+  focusRequest: null,
 
   buildState: 'empty',
   currentStage: null,
@@ -344,8 +312,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   hubDrawerOpen: false,
   developerOpen: false,
-  showFineGrainPanel: false,
-  activeChatTopic: null,
+  // On narrow screens the panel overlays the spec, so it starts closed there.
+  runSettingsOpen: typeof window === 'undefined' ? true : window.innerWidth >= 1200,
+  workspaceTab: 'spec',
 
   toggleTheme: () => {
     const next: ThemeMode = get().theme === 'dark' ? 'light' : 'dark';
@@ -380,11 +349,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   setDeveloperOpen: (open) => set({ developerOpen: open }),
 
-  setShowFineGrainPanel: (open) => set({ showFineGrainPanel: open }),
+  setRunSettingsOpen: (open) => set({ runSettingsOpen: open }),
 
-  toggleFineGrainPanel: () => set({ showFineGrainPanel: !get().showFineGrainPanel }),
+  setWorkspaceTab: (tab) => set({ workspaceTab: tab }),
 
-  setActiveChatTopic: (topic) => set({ activeChatTopic: topic }),
+  focusSection: (section) => {
+    const now = Date.now();
+    set({
+      workspaceTab: 'spec',
+      runSettingsOpen: section === 'model' || section === 'runtime' ? true : get().runSettingsOpen,
+      focusRequest: { section, ts: now },
+      touchedSections: { ...get().touchedSections, [section]: now },
+    });
+  },
 
   updateSpec: (updater, touchedSection) => {
     const next = updater(cloneSpec(get().spec));
@@ -435,32 +412,30 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       intent: { ...base.intent, ...(starter.seedSpec.intent ?? {}) },
       promptVariables: { ...(starter.seedSpec.promptVariables ?? {}) },
     };
-    const suggestions = computeHubSuggestions(
-      `${starter.prompt} ${merged.intent.businessTask}`,
-      collectSelectedHubIds(merged)
-    );
+    const suggestions = rankedSuggestions(starter.prompt, merged, []);
+    const now = Date.now();
 
     set({
       spec: merged,
       slugManuallyEdited: false,
       messages: [
-        { id: `u-${Date.now()}`, role: 'user', text: starter.prompt },
+        { id: msgId('u'), role: 'user', text: starter.prompt },
         {
-          id: `a-${Date.now() + 1}`,
+          id: msgId('a'),
           role: 'assistant',
-          text: `I drafted a reviewable specification for "${merged.name}". Review the intent, instructions, and suggested Component Hub capabilities before building.`,
+          text: `Here is a first draft of ${merged.name}. Task, callers, output and boundaries are filled in from the example. Connect the suggested components below, or tell me what to change.`,
+          changes: [
+            { section: 'intent', label: 'Intent drafted' },
+            { section: 'instructions', label: 'Instructions drafted' },
+          ],
         },
       ],
       clarifyingCards: [],
       suggestions,
       wiredIds: [],
       dismissedIds: [],
-      activeChatTopic: null,
-      touchedSections: {
-        intent: Date.now(),
-        basics: Date.now(),
-        instructions: Date.now(),
-      },
+      focusRequest: { section: 'intent', ts: now },
+      touchedSections: { intent: now, basics: now, instructions: now },
     });
   },
 
@@ -468,175 +443,123 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const text = rawText.trim();
     if (!text || get().conversationBusy) return;
 
-    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: 'user', text };
+    // Typing while questions are open: keep the answers picked so far, then apply the message.
+    if (get().clarifyingCards.length > 0) {
+      await get().submitClarifyingAnswers(false);
+    }
+
     const existingMessages = get().messages;
-    set({ messages: [...existingMessages, userMsg], conversationBusy: true });
-
-    const words = text.split(/\s+/).filter(Boolean).length;
     const isInitialTurn = existingMessages.length === 0;
-    const triggersAsk = isInitialTurn && (words < 12 || /\bask\b/i.test(text));
+    set({
+      messages: [...existingMessages, { id: msgId('u'), role: 'user', text }],
+      conversationBusy: true,
+      clarifyingCards: [],
+    });
 
-    if (triggersAsk) {
-      // Query the builder client so HTTP simulator or mock emits real needs_input questions
-      const client = createBuilderClient(get().builderMode, get().mockTransport);
-      const controller = new AbortController();
-      let receivedQuestions: string[] = [];
-      let receivedMessage = 'Before drafting the specification, let me clarify a few operational details.';
-      let unreachable = false;
+    if (isInitialTurn) {
+      const words = text.split(/\s+/).filter(Boolean).length;
+      const vague = words < 12 || /\bask\b/i.test(text);
+      let serverQuestions: string[] = [];
+      let serverMessage = '';
 
-      await client.send(
-        { message: text, threadId: get().threadId },
-        (ev) => {
-          if (ev.type === 'thread') set({ threadId: ev.threadId });
-          if (ev.type === 'frame') {
-            set({ rawFrames: [...get().rawFrames, { ts: new Date().toISOString(), eventId: ev.eventId, raw: ev.raw }] });
-          }
-          if (ev.type === 'result' && ev.result.status === 'needs_input') {
-            receivedQuestions = ev.result.questions;
-            if (ev.result.message) receivedMessage = ev.result.message;
-          }
-          if (ev.type === 'error' && ev.code === 'SIMULATOR_UNREACHABLE') {
-            unreachable = true;
-          }
-        },
-        controller.signal
-      );
-
-      if (unreachable) {
-        set({ simulatorUnreachable: true, bannerDismissed: false });
+      if (vague) {
+        // Ask the builder (simulator or real service) what it still needs.
+        const client = createBuilderClient(get().builderMode, get().mockTransport);
+        const controller = new AbortController();
+        let unreachable = false;
+        await client.send(
+          { message: text, threadId: get().threadId },
+          (ev) => {
+            if (ev.type === 'thread') set({ threadId: ev.threadId });
+            if (ev.type === 'frame') {
+              set({ rawFrames: [...get().rawFrames, { ts: new Date().toISOString(), eventId: ev.eventId, raw: ev.raw }] });
+            }
+            if (ev.type === 'result' && ev.result.status === 'needs_input') {
+              serverQuestions = ev.result.questions;
+              serverMessage = ev.result.message;
+            }
+            if (ev.type === 'error' && ev.code === 'SIMULATOR_UNREACHABLE') unreachable = true;
+          },
+          controller.signal
+        );
+        if (unreachable) set({ simulatorUnreachable: true, bannerDismissed: false });
       }
 
-      const cards = buildClarifyingCards(receivedQuestions, text);
+      const name = deriveAgentName(text);
+      const cards = vague ? planClarifyingQuestions(text, name, serverQuestions) : [];
+      if (cards.length > 0) {
+        const lead =
+          cards.length === 1
+            ? 'One quick question before I draft the specification.'
+            : `${cards.length} quick questions before I draft the specification. Each has a recommended answer, so you can also accept them all at once.`;
+        set({
+          conversationBusy: false,
+          clarifyingCards: cards,
+          messages: [
+            ...get().messages,
+            { id: msgId('a'), role: 'assistant', text: serverMessage && !/clarify|operational/i.test(serverMessage) ? `${serverMessage} ${lead}` : lead },
+          ],
+        });
+        return;
+      }
+
+      // Detailed brief: draft straight away (never build straight from chat).
+      const before = cloneSpec(get().spec);
+      const next = draftFromBrief(before, text, get().slugManuallyEdited);
+      const now = Date.now();
       set({
+        spec: next,
         conversationBusy: false,
-        clarifyingCards: cards,
+        suggestions: rankedSuggestions(text, next, get().dismissedIds),
+        touchedSections: { ...get().touchedSections, intent: now, basics: now, instructions: now },
+        focusRequest: { section: 'intent', ts: now },
         messages: [
           ...get().messages,
-          { id: `a-${Date.now()}`, role: 'assistant', text: receivedMessage },
+          {
+            id: msgId('a'),
+            role: 'assistant',
+            text: draftReply(next, []),
+            changes: [
+              { section: 'basics', label: `Named ${next.name}` },
+              { section: 'intent', label: 'Intent drafted' },
+              { section: 'instructions', label: 'Instructions drafted' },
+            ],
+            undoSpec: before,
+          },
         ],
       });
       return;
     }
 
-    // Specific prompt or follow-up: synthesize into live specification (never build straight from chat)
+    // Follow-up: interpret every request in the message and say exactly what changed.
+    const before = cloneSpec(get().spec);
+    const result = interpretFollowUp(text, before, { slugLocked: get().slugManuallyEdited });
     const now = Date.now();
-    const next = cloneSpec(get().spec);
-    const touched: Record<string, number> = { ...get().touchedSections };
-    let topicToOpen: string | null = get().activeChatTopic;
-    let replyNote = '';
-
-    if (isInitialTurn || !next.name) {
-      const derivedName = deriveAgentName(text);
-      next.name = derivedName;
-      if (!get().slugManuallyEdited) next.slug = toKebabSlug(derivedName);
-      next.description = text.slice(0, 180);
-      next.intent.businessTask = text;
-      if (!next.intent.audience) next.intent.audience = 'Internal backend service callers via HTTP /invoke';
-      if (!next.intent.expectedOutputs) next.intent.expectedOutputs = 'Structured JSON response with citations';
-      if (!next.intent.boundaries) next.intent.boundaries = 'Read-only operations unless explicitly approved.';
-      if (!next.systemPrompt) {
-        next.systemPrompt = `You are ${derivedName}, a headless enterprise AI agent service.\n\nHandle {{request_context}} according to your configured boundaries and emit structured JSON.`;
-        next.promptVariables = syncVariables(next.systemPrompt, next.promptVariables);
-      }
-      touched.intent = now;
-      touched.basics = now;
-      touched.instructions = now;
-      topicToOpen = null;
-      replyNote =
-        'I drafted your agent specification. Review the blueprint below, connect any suggested capabilities with one click, or ask to adjust any detail.';
-    } else {
-      const lower = text.toLowerCase();
-      const portMatch = lower.match(/\bport\s*(?:to|=|:)?\s*(\d{2,5})\b/);
-
-      if (portMatch) {
-        const parsedPort = Number(portMatch[1]);
-        if (parsedPort >= 1 && parsedPort <= 65535) {
-          next.port = parsedPort;
-          touched.profile = now;
-          topicToOpen = 'model-runtime';
-          replyNote = `Updated container listen port to ${parsedPort}. You can adjust runtime and container options in the Runtime card below.`;
-        }
-      } else if (lower.includes('workflow') || lower.includes('approval') || lower.includes('subagent') || lower.includes('budget')) {
-        next.runtimeProfile = 'workflow';
-        if (!next.workflow.objective) next.workflow.objective = next.intent.businessTask || text;
-        if (lower.includes('approval')) {
-          next.workflow.rules.push({
-            id: `rule-${now}`,
-            text: text.length > 20 ? text : 'Pause for human approval before executing external mutations.',
-            isApprovalGate: true,
-          });
-        }
-        touched.profile = now;
-        touched.workflow = now;
-        topicToOpen = 'workflow';
-        replyNote = 'Switched to Agentic workflow and opened the Workflow controls below (contracts, approval gates, subagents, and budgets).';
-      } else if (lower.includes('standard agent') || lower.includes('single loop')) {
-        next.runtimeProfile = 'standard';
-        touched.profile = now;
-        topicToOpen = 'model-runtime';
-        replyNote = 'Switched runtime profile to Standard agent.';
-      } else if (lower.includes('fast')) {
-        next.model = 'example-model-fast';
-        touched.model = now;
-        topicToOpen = 'model-runtime';
-        replyNote = 'Switched model to example-model-fast. Model & runtime controls are open below.';
-      } else if (lower.includes('model') || lower.includes('temperature') || lower.includes('token') || lower.includes('registry')) {
-        touched.model = now;
-        touched.profile = now;
-        topicToOpen = 'model-runtime';
-        replyNote = 'Opened the Model & Runtime card below so you can adjust model tuning, profile, registry, or port.';
-      } else if (lower.includes('publish') || lower.includes('repo') || lower.includes('git')) {
-        if (lower.includes('create')) {
-          next.publication.mode = 'create_repo';
-        } else if (lower.includes('disable')) {
-          next.publication.mode = 'disabled';
-        } else {
-          next.publication.mode = 'existing_repo';
-        }
-        topicToOpen = 'publication';
-        replyNote = 'Updated source publication preference and opened Source Publication controls below.';
-      } else if (lower.includes('tool') || lower.includes('skill') || lower.includes('hub') || lower.includes('scope') || lower.includes('helper')) {
-        touched.tools = now;
-        touched.skills = now;
-        topicToOpen = 'capabilities';
-        replyNote = 'Opened Tools & Capabilities below. You can add suggested Component Hub items with one click or manage scopes and risk manually.';
-      } else if (lower.includes('formal')) {
-        next.systemPrompt = `${next.systemPrompt}\n\nTone constraint: Maintain strict formal enterprise language and concise schema-compliant JSON outputs.`.trim();
-        touched.instructions = now;
-        topicToOpen = 'instructions';
-        replyNote = 'Applied a formal enterprise tone constraint to your Instructions.';
-      } else if (lower.includes('intent') || lower.includes('audience') || lower.includes('boundary') || lower.includes('name') || lower.includes('slug')) {
-        touched.intent = now;
-        touched.basics = now;
-        topicToOpen = 'intent-basics';
-        replyNote = 'Opened the Intent & Identity card below so you can refine the task, audience, boundaries, or name.';
-      } else {
-        next.systemPrompt = `${next.systemPrompt}\n\nRefinement: ${text}`.trim();
-        next.promptVariables = syncVariables(next.systemPrompt, next.promptVariables);
-        touched.instructions = now;
-        topicToOpen = 'instructions';
-        replyNote = `Added that refinement to your Instructions.`;
-      }
+    const touched = { ...get().touchedSections };
+    for (const c of result.changes) touched[c.section] = now;
+    if (result.changed) {
+      result.spec.promptVariables = syncVariables(result.spec.systemPrompt, result.spec.promptVariables);
     }
-
-    const suggestions = computeHubSuggestions(
-      `${text} ${next.intent.businessTask} ${next.systemPrompt}`,
-      collectSelectedHubIds(next)
-    ).filter((s) => !get().dismissedIds.includes(s.item.id));
+    const newlyWired = result.spec.tools
+      .concat()
+      .map((t) => t.id)
+      .filter((id) => !before.tools.some((t) => t.id === id));
 
     set({
-      spec: next,
-      touchedSections: touched,
-      suggestions,
-      activeChatTopic: topicToOpen,
+      spec: result.spec,
       conversationBusy: false,
-      clarifyingCards: [],
+      touchedSections: touched,
+      wiredIds: Array.from(new Set([...get().wiredIds, ...newlyWired])),
+      focusRequest: result.focus ? { section: result.focus, ts: now } : get().focusRequest,
+      suggestions: rankedSuggestions(text, result.spec, get().dismissedIds, { skipTools: get().toolsDecided }),
       messages: [
         ...get().messages,
         {
-          id: `a-${now}`,
+          id: msgId('a'),
           role: 'assistant',
-          text: replyNote,
+          text: result.reply,
+          changes: result.changes,
+          undoSpec: result.changed ? before : undefined,
         },
       ],
     });
@@ -644,149 +567,132 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   selectClarifyOption: (cardId, option) => {
     set({
-      clarifyingCards: get().clarifyingCards.map((c) =>
-        c.id === cardId ? { ...c, selectedOption: option, customText: '' } : c
-      ),
+      clarifyingCards: get().clarifyingCards.map((c) => {
+        if (c.id !== cardId) return c;
+        if (!c.multiSelect) return { ...c, selected: [option], customText: '' };
+        // "No external tools" is exclusive with real tools.
+        const exclusive = /^no /i.test(option);
+        const has = c.selected.includes(option);
+        let selected = has ? c.selected.filter((s) => s !== option) : [...c.selected, option];
+        if (!has && exclusive) selected = [option];
+        if (!has && !exclusive) selected = selected.filter((s) => !/^no /i.test(s));
+        return { ...c, selected };
+      }),
     });
   },
 
   setClarifyCustomText: (cardId, customText) => {
     set({
       clarifyingCards: get().clarifyingCards.map((c) =>
-        c.id === cardId ? { ...c, customText, selectedOption: '' } : c
+        c.id === cardId ? { ...c, customText, selected: c.multiSelect ? c.selected : [] } : c
       ),
     });
   },
 
-  submitClarifyingAnswers: async (acceptSuggestionsOnly = false) => {
+  submitClarifyingAnswers: async (useRecommended = false) => {
     const cards = get().clarifyingCards;
     if (cards.length === 0) return;
 
-    const answers = cards.map((c) => {
-      if (acceptSuggestionsOnly) {
-        return c.selectedOption || c.options[0] || '';
-      }
-      return c.customText.trim() || c.selectedOption || c.options[0] || '';
-    });
-
-    const next = cloneSpec(get().spec);
     const firstUserMsg = get().messages.find((m) => m.role === 'user')?.text ?? '';
-    const answerByField = new Map<ClarifyingCard['field'], string>();
-    cards.forEach((c, idx) => {
-      answerByField.set(c.field, answers[idx] ?? '');
-    });
+    const before = cloneSpec(get().spec);
+    let next = draftFromBrief(before, firstUserMsg, get().slugManuallyEdited);
+    const recap: Array<{ label: string; value: string }> = [];
+    const wired: string[] = [];
+    const changes: ChangeNote[] = [
+      { section: 'basics', label: `Named ${next.name}` },
+      { section: 'instructions', label: 'Instructions drafted' },
+    ];
+    let noTools = false;
 
-    const rawTaskAnswer = answerByField.get('task') ?? '';
-    const cleanedTaskAnswer = rawTaskAnswer.startsWith('Use prompt goal:')
-      ? firstUserMsg || rawTaskAnswer
-      : rawTaskAnswer;
-
-    next.intent.businessTask = cleanedTaskAnswer || firstUserMsg;
-    next.intent.audience =
-      answerByField.get('audience') || 'Internal platform service callers';
-    next.intent.expectedOutputs =
-      answerByField.get('outputs') || 'Structured JSON response';
-    next.intent.boundaries =
-      answerByField.get('boundaries') || 'Read-only unless explicitly approved';
-
-    if (!next.name) {
-      const nameSource = firstUserMsg.trim() || next.intent.businessTask;
-      next.name = deriveAgentName(nameSource);
-      if (!get().slugManuallyEdited) next.slug = toKebabSlug(next.name);
+    for (const card of cards) {
+      const answer = answerFor(card, useRecommended);
+      if (!answer) continue;
+      recap.push({ label: card.field === 'task' && card.options.length === 0 ? card.question : FIELD_LABELS[card.field], value: answer });
+      switch (card.field) {
+        case 'task':
+          if (card.options.length === 0) {
+            // Free-form builder question: keep the answer with the task.
+            next.intent.businessTask = `${next.intent.businessTask.replace(/[.\s]+$/, '')}. ${sentenceCase(card.question)} ${answer}.`;
+          } else {
+            const base = sentenceCase(firstUserMsg).replace(/[.\s]+$/, '');
+            if (card.customText.trim()) next.intent.businessTask = answer;
+            else if (answer === card.options[0]?.label) next.intent.businessTask = base;
+            else next.intent.businessTask = `${base}. ${answer}.`;
+          }
+          break;
+        case 'audience':
+          next.intent.audience = answer;
+          break;
+        case 'outputs':
+          next.intent.expectedOutputs = answer;
+          break;
+        case 'boundaries':
+          for (const part of answer.split(/;\s*/)) {
+            next.intent.boundaries = appendClause(next.intent.boundaries, part);
+          }
+          break;
+        case 'tools': {
+          const picked = card.customText.trim() ? [] : useRecommended && card.selected.length === 0 ? [card.options[0]?.hubId].filter(Boolean) as string[] : selectedHubIds(card);
+          noTools = card.selected.some((s) => /^no /i.test(s));
+          for (const id of picked) {
+            const item = HUB_CATALOG.find((c) => c.id === id);
+            if (!item) continue;
+            next = applyHubItem(next, item, item.defaultVersion).spec;
+            wired.push(item.name);
+          }
+          if (card.customText.trim()) {
+            next.systemPrompt = `${next.systemPrompt}\n\nData sources requested by the author: ${card.customText.trim()}`;
+          }
+          break;
+        }
+      }
     }
-    if (!next.description) {
-      next.description = (firstUserMsg.trim() || next.intent.businessTask).slice(0, 180);
-    }
-    if (!next.systemPrompt) {
-      next.systemPrompt = `You are ${next.name}, a headless Python AI agent service.\n\nPrimary objective: ${
-        firstUserMsg.trim() || next.intent.businessTask
-      }\nHandle {{caller_context}} requests and return structured outputs.`;
-      next.promptVariables = syncVariables(next.systemPrompt, next.promptVariables);
-    }
-
-    const summary = answers.join(' | ');
-    const suggestions = computeHubSuggestions(
-      `${firstUserMsg} ${summary}`,
-      collectSelectedHubIds(next)
-    );
+    changes.push({ section: 'intent', label: 'Intent from your answers' });
+    if (wired.length > 0) changes.push({ section: 'tools', label: `Requested ${wired.join(', ')}` });
 
     const now = Date.now();
+    // Once the tools question is answered, stop proposing other tools; skills and helpers still fit.
+    const toolsDecided = cards.some((c) => c.field === 'tools' && (c.selected.length > 0 || c.customText.trim()));
+    const suggestions = rankedSuggestions(
+      `${firstUserMsg} ${recap.map((r) => r.value).join(' ')}`,
+      next,
+      get().dismissedIds,
+      { skipTools: toolsDecided || noTools }
+    );
+
     set({
       spec: next,
       clarifyingCards: [],
+      toolsDecided: toolsDecided || noTools,
       suggestions,
-      touchedSections: { intent: now, basics: now, instructions: now },
+      wiredIds: Array.from(new Set([...get().wiredIds, ...next.tools.map((t) => t.id)])),
+      touchedSections: { intent: now, basics: now, instructions: now, tools: now },
+      focusRequest: { section: 'intent', ts: now },
       messages: [
         ...get().messages,
-        { id: `u-${now}`, role: 'user', text: `Clarifications: ${summary}` },
-        {
-          id: `a-${now + 1}`,
-          role: 'assistant',
-          text: 'Specification updated from your answers. You can edit any field on the right, wire suggested Component Hub items, and continue to Review.',
-        },
+        { id: msgId('u'), role: 'user', text: useRecommended ? 'Use the recommended answers.' : 'Here are my answers.', recap },
+        { id: msgId('a'), role: 'assistant', text: draftReply(next, wired), changes, undoSpec: before },
       ],
     });
   },
 
-  addHubComponent: (item, pinnedVersion) => {
-    const next = cloneSpec(get().spec);
+  undoMessage: (messageId) => {
+    const msg = get().messages.find((m) => m.id === messageId);
+    if (!msg?.undoSpec || msg.undone) return;
     const now = Date.now();
-    let touchedSection = 'tools';
+    set({
+      spec: cloneSpec(msg.undoSpec),
+      touchedSections: Object.fromEntries((msg.changes ?? []).map((c) => [c.section, now])),
+      messages: get().messages.map((m) => (m.id === messageId ? { ...m, undone: true } : m)),
+    });
+  },
 
-    if (item.type === 'tool') {
-      const tool: ToolSpec = {
-        id: item.id,
-        name: item.name,
-        mcpServer: item.mcpServer ?? '',
-        scopes: [...(item.scopes ?? [])],
-        risk: item.risk ?? 'low',
-        hubVersion: pinnedVersion,
-        deprecated: item.status === 'deprecated',
-      };
-      next.tools = [...next.tools.filter((t) => t.id !== item.id), tool];
-      touchedSection = 'tools';
-    } else if (item.type === 'skill') {
-      const skill: SkillSpec = {
-        id: item.id,
-        name: item.name,
-        instructions: item.instructions ?? '',
-        resources: [...(item.resources ?? [])],
-        hubVersion: pinnedVersion,
-        deprecated: item.status === 'deprecated',
-      };
-      next.skills = [...next.skills.filter((s) => s.id !== item.id), skill];
-      touchedSection = 'skills';
-    } else if (item.type === 'agent') {
-      const agent: CollaboratorAgentSpec = {
-        id: item.id,
-        slug: item.slug ?? toKebabSlug(item.name),
-        name: item.name,
-        version: Number.parseInt(pinnedVersion.split('.')[0] ?? '1', 10) || 1,
-        endpoint: item.endpoint ?? 'https://agents.platform.internal/v1/invoke',
-        hubVersion: pinnedVersion,
-        deprecated: item.status === 'deprecated',
-      };
-      next.collaboratorAgents = [
-        ...next.collaboratorAgents.filter((a) => a.id !== item.id),
-        agent,
-      ];
-      touchedSection = 'skills';
-    } else if (item.type === 'prompt') {
-      const prompt: PromptTemplateSpec = {
-        id: item.id,
-        name: item.name,
-        content: item.promptContent ?? '',
-        hubVersion: pinnedVersion,
-        deprecated: item.status === 'deprecated',
-      };
-      next.prompts = [...next.prompts.filter((p) => p.id !== item.id), prompt];
-      touchedSection = 'skills';
-    }
-
+  addHubComponent: (item, pinnedVersion) => {
+    const { spec: next, section } = applyHubItem(cloneSpec(get().spec), item, pinnedVersion);
     set({
       spec: next,
       wiredIds: Array.from(new Set([...get().wiredIds, item.id])),
-      touchedSections: { ...get().touchedSections, [touchedSection]: now },
+      touchedSections: { ...get().touchedSections, [section]: Date.now() },
     });
   },
 
@@ -1040,6 +946,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       threadId: null,
       messages: [],
       clarifyingCards: [],
+      focusRequest: null,
+      toolsDecided: false,
+      workspaceTab: 'spec',
       suggestions: [],
       wiredIds: [],
       dismissedIds: [],

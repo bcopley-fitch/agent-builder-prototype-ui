@@ -1,55 +1,34 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { MOCK_REPOSITORIES } from '../builder/fixtures';
-import type {
-  AgentSpec,
-  PublicationMode,
-  RiskLevel,
-  RuntimeProfile,
-} from '../builder/types';
-import { AlertIcon, CheckIcon } from './Icons';
+import type { AgentSpec, PublicationMode, RiskLevel } from '../builder/types';
+import { AlertIcon } from './Icons';
 
 interface SpecPaneProps {
   spec: AgentSpec;
   touchedSections: Record<string, number>;
-  hasDraftChanges: boolean;
-  canDiscard: boolean;
   validationErrors: {
     name?: string;
     slug?: string;
     instructions?: string;
     port?: string;
   };
-  readiness: {
-    nameOk: boolean;
-    instructionsOk: boolean;
-    runtimeOk: boolean;
-    isValid: boolean;
-  };
   onUpdateSpec: (updater: (draft: AgentSpec) => AgentSpec, touchedSection?: string) => void;
   onUpdateName: (name: string) => void;
   onUpdateSlug: (slug: string) => void;
   onUpdateInstructions: (prompt: string) => void;
   onOpenHub: () => void;
-  onDiscardDraft: () => void;
-  onGoToReview: () => void;
 }
 
 export const SpecPane: React.FC<SpecPaneProps> = ({
   spec,
   touchedSections,
-  hasDraftChanges,
-  canDiscard,
   validationErrors,
-  readiness,
   onUpdateSpec,
   onUpdateName,
   onUpdateSlug,
   onUpdateInstructions,
   onOpenHub,
-  onDiscardDraft,
-  onGoToReview,
 }) => {
-  const [advancedModelOpen, setAdvancedModelOpen] = useState(false);
   const [publicationOpen, setPublicationOpen] = useState(false);
   const [highlightedVar, setHighlightedVar] = useState<string | null>(null);
   const [newScopeByTool, setNewScopeByTool] = useState<Record<number, string>>({});
@@ -95,28 +74,14 @@ export const SpecPane: React.FC<SpecPaneProps> = ({
     MOCK_REPOSITORIES.find((r) => r.name === spec.publication.repository) ?? MOCK_REPOSITORIES[0];
 
   return (
-    <section className="pane-spec" aria-label="Live agent specification">
-      <div className="spec-toolbar">
-        <div>
-          <span className="spec-card-title">Live specification</span>
-          <span className="spec-card-subtitle" style={{ marginLeft: 'var(--space-2)' }}>
-            Always editable · conversation updates fields below
-          </span>
-        </div>
-        <button type="button" className="btn btn--sm" onClick={onOpenHub}>
-          Browse components
-        </button>
-      </div>
-
-      <div className="pane-scroll">
-        <div className="spec-sections">
+    <div className="spec-sections">
           {/* 1. Intent */}
-          <div className={`spec-card ${isFlashing('intent') ? 'spec-card--flash' : ''}`}>
+          <div id="spec-section-intent" className={`spec-card ${isFlashing('intent') ? 'spec-card--flash' : ''}`}>
             <div className="spec-card-header">
               <div>
-                <h2 className="spec-card-title">1. Intent</h2>
+                <h2 className="spec-card-title">Intent</h2>
                 <p className="spec-card-subtitle">
-                  Composed into the agent&apos;s system prompt when compiled for build.
+                  What the agent is for. Composed in front of the instructions at build time.
                 </p>
               </div>
             </div>
@@ -178,11 +143,10 @@ export const SpecPane: React.FC<SpecPaneProps> = ({
                 <label htmlFor="intent-boundaries" className="field-label">
                   Boundaries
                 </label>
-                <input
+                <textarea
                   id="intent-boundaries"
-                  type="text"
-                  className="input"
-                  placeholder="Actions the agent must refuse or escalate"
+                  className="textarea textarea--short"
+                  placeholder="Actions the agent must refuse or escalate. Separate several with ;"
                   value={spec.intent.boundaries}
                   onChange={(e) =>
                     onUpdateSpec((d) => {
@@ -196,8 +160,8 @@ export const SpecPane: React.FC<SpecPaneProps> = ({
           </div>
 
           {/* 2. Basics */}
-          <div className={`spec-card ${isFlashing('basics') ? 'spec-card--flash' : ''}`}>
-            <h2 className="spec-card-title">2. Basics</h2>
+          <div id="spec-section-basics" className={`spec-card ${isFlashing('basics') ? 'spec-card--flash' : ''}`}>
+            <h2 className="spec-card-title">Basics</h2>
             <div className="field-grid">
               <div className="field">
                 <label htmlFor="spec-name" className="field-label">
@@ -255,10 +219,10 @@ export const SpecPane: React.FC<SpecPaneProps> = ({
           </div>
 
           {/* 3. Instructions & Prompt Variables */}
-          <div className={`spec-card ${isFlashing('instructions') ? 'spec-card--flash' : ''}`}>
+          <div id="spec-section-instructions" className={`spec-card ${isFlashing('instructions') ? 'spec-card--flash' : ''}`}>
             <div className="spec-card-header">
               <div>
-                <h2 className="spec-card-title">3. Instructions</h2>
+                <h2 className="spec-card-title">Instructions</h2>
                 <p className="spec-card-subtitle">
                   Use {'{{variable}}'} placeholders to expose runtime input parameters.
                 </p>
@@ -336,184 +300,11 @@ export const SpecPane: React.FC<SpecPaneProps> = ({
             )}
           </div>
 
-          {/* 4. Model */}
-          <div className={`spec-card ${isFlashing('model') ? 'spec-card--flash' : ''}`}>
-            <div className="spec-card-header">
-              <h2 className="spec-card-title">4. Model</h2>
-              <button
-                type="button"
-                className="btn btn--ghost btn--sm"
-                onClick={() => setAdvancedModelOpen((o) => !o)}
-              >
-                {advancedModelOpen ? 'Hide advanced' : 'Advanced settings'}
-              </button>
-            </div>
-            <div className="field">
-              <label htmlFor="spec-model" className="field-label">
-                Primary model
-              </label>
-              <select
-                id="spec-model"
-                className="select"
-                value={spec.model}
-                onChange={(e) =>
-                  onUpdateSpec((d) => {
-                    d.model = e.target.value as AgentSpec['model'];
-                    return d;
-                  })
-                }
-              >
-                <option value="example-model">example-model (balanced reasoning)</option>
-                <option value="example-model-fast">example-model-fast (low latency)</option>
-              </select>
-            </div>
-
-            {advancedModelOpen && (
-              <div className="field-grid">
-                <div className="field">
-                  <label htmlFor="spec-temp" className="field-label">
-                    Temperature
-                  </label>
-                  <input
-                    id="spec-temp"
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    max="1"
-                    className="input tabular"
-                    value={spec.temperature}
-                    onChange={(e) =>
-                      onUpdateSpec((d) => {
-                        d.temperature = Number(e.target.value);
-                        return d;
-                      })
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="spec-tokens" className="field-label">
-                    Max output tokens
-                  </label>
-                  <input
-                    id="spec-tokens"
-                    type="number"
-                    step="256"
-                    min="256"
-                    max="32768"
-                    className="input tabular"
-                    value={spec.maxTokens}
-                    onChange={(e) =>
-                      onUpdateSpec((d) => {
-                        d.maxTokens = Number(e.target.value);
-                        return d;
-                      })
-                    }
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* 5. Runtime Profile */}
-          <div className={`spec-card ${isFlashing('profile') ? 'spec-card--flash' : ''}`}>
-            <h2 className="spec-card-title">5. Runtime profile</h2>
-            <div className="profile-grid" role="radiogroup" aria-label="Runtime profile">
-              {(
-                [
-                  {
-                    id: 'standard' as RuntimeProfile,
-                    title: 'Standard agent',
-                    desc: 'Single agent loop with tools, checkpoints, and bounded execution.',
-                  },
-                  {
-                    id: 'workflow' as RuntimeProfile,
-                    title: 'Agentic workflow',
-                    desc: 'Supervisor that follows versioned skills and rules and delegates to specialist subagents.',
-                  },
-                ] as const
-              ).map((profile) => {
-                const active = spec.runtimeProfile === profile.id;
-                return (
-                  <button
-                    key={profile.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    className={active ? 'profile-card profile-card--active' : 'profile-card'}
-                    onClick={() =>
-                      onUpdateSpec((d) => {
-                        d.runtimeProfile = profile.id;
-                        return d;
-                      }, 'profile')
-                    }
-                  >
-                    <span className="profile-card-title">{profile.title}</span>
-                    <span className="profile-card-desc">{profile.desc}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="field-grid">
-              <div className="field">
-                <label htmlFor="spec-base-image" className="field-label">
-                  Base container image
-                </label>
-                <input
-                  id="spec-base-image"
-                  type="text"
-                  className="input"
-                  value="Managed by the platform"
-                  readOnly
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="spec-port" className="field-label">
-                  HTTP listen port
-                </label>
-                <input
-                  id="spec-port"
-                  type="number"
-                  min={1}
-                  max={65535}
-                  className="input mono"
-                  value={Number.isNaN(spec.port) ? '' : spec.port}
-                  onChange={(e) =>
-                    onUpdateSpec((d) => {
-                      d.port = e.target.value === '' ? Number.NaN : Number(e.target.value);
-                      return d;
-                    })
-                  }
-                />
-                {validationErrors.port && (
-                  <span className="field-error">{validationErrors.port}</span>
-                )}
-              </div>
-              <div className="field field--full">
-                <label htmlFor="spec-registry" className="field-label">
-                  Target container registry
-                </label>
-                <input
-                  id="spec-registry"
-                  type="text"
-                  className="input mono"
-                  value={spec.targetRegistry}
-                  onChange={(e) =>
-                    onUpdateSpec((d) => {
-                      d.targetRegistry = e.target.value;
-                      return d;
-                    })
-                  }
-                />
-              </div>
-            </div>
-          </div>
-
           {/* 6. Workflow (Conditional for Agentic workflow) */}
           {spec.runtimeProfile === 'workflow' && (
-            <div className={`spec-card ${isFlashing('workflow') ? 'spec-card--flash' : ''}`}>
+            <div id="spec-section-workflow" className={`spec-card ${isFlashing('workflow') ? 'spec-card--flash' : ''}`}>
               <div className="spec-card-header">
-                <h2 className="spec-card-title">6. Agentic workflow</h2>
+                <h2 className="spec-card-title">Agentic workflow</h2>
                 <span className="chip chip--info">
                   {spec.workflow.rules.length > 0 ? 'Hybrid sequence' : 'Autonomous'}
                 </span>
@@ -873,10 +664,10 @@ export const SpecPane: React.FC<SpecPaneProps> = ({
           )}
 
           {/* 7. Tools */}
-          <div className={`spec-card ${isFlashing('tools') ? 'spec-card--flash' : ''}`}>
+          <div id="spec-section-tools" className={`spec-card ${isFlashing('tools') ? 'spec-card--flash' : ''}`}>
             <div className="spec-card-header">
               <div>
-                <h2 className="spec-card-title">7. Tools</h2>
+                <h2 className="spec-card-title">Tools</h2>
                 <p className="spec-card-subtitle">MCP connectors and requested access scopes.</p>
               </div>
               <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
@@ -1049,10 +840,10 @@ export const SpecPane: React.FC<SpecPaneProps> = ({
           </div>
 
           {/* 8. Skills, Helper Agents, Prompts */}
-          <div className={`spec-card ${isFlashing('skills') ? 'spec-card--flash' : ''}`}>
+          <div id="spec-section-components" className={`spec-card ${isFlashing('components') || isFlashing('skills') ? 'spec-card--flash' : ''}`}>
             <div className="spec-card-header">
               <div>
-                <h2 className="spec-card-title">8. Skills, helper agents &amp; prompts</h2>
+                <h2 className="spec-card-title">Skills, helper agents &amp; prompts</h2>
                 <p className="spec-card-subtitle">
                   Reusable versioned components pinned to exact releases.
                 </p>
@@ -1248,11 +1039,11 @@ export const SpecPane: React.FC<SpecPaneProps> = ({
             </div>
           </div>
 
-          {/* 9. Source Publication (Optional, collapsed by default) */}
-          <div className="spec-card">
+          {/* Source publication (optional, collapsed by default) */}
+          <div id="spec-section-publication" className={`spec-card ${isFlashing('publication') ? 'spec-card--flash' : ''}`}>
             <div className="spec-card-header">
               <div>
-                <h2 className="spec-card-title">9. Source publication (optional)</h2>
+                <h2 className="spec-card-title">Source publication <span className="optional-tag">optional</span></h2>
                 <p className="spec-card-subtitle">
                   Default keeps source archive in platform storage.
                 </p>
@@ -1394,51 +1185,6 @@ export const SpecPane: React.FC<SpecPaneProps> = ({
               </div>
             )}
           </div>
-        </div>
-      </div>
-
-      {/* Sticky Footer */}
-      <footer className="spec-footer">
-        <div className="readiness-list" aria-label="Specification readiness">
-          <span className={readiness.nameOk ? 'readiness-item--ok' : undefined}>
-            {readiness.nameOk ? <CheckIcon size={13} /> : null} Name {readiness.nameOk ? '✓' : 'required'}
-          </span>
-          <span className={readiness.instructionsOk ? 'readiness-item--ok' : undefined}>
-            {readiness.instructionsOk ? <CheckIcon size={13} /> : null} Instructions{' '}
-            {readiness.instructionsOk ? '✓' : 'required'}
-          </span>
-          <span className={readiness.runtimeOk ? 'readiness-item--ok' : undefined}>
-            {readiness.runtimeOk ? <CheckIcon size={13} /> : null} Runtime{' '}
-            {readiness.runtimeOk ? '✓' : 'invalid'}
-          </span>
-        </div>
-
-        <div className="spec-footer-actions">
-          {canDiscard && (
-            <button
-              type="button"
-              className="btn"
-              disabled={!hasDraftChanges}
-              onClick={onDiscardDraft}
-            >
-              Discard draft changes
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn--primary"
-            disabled={!readiness.isValid}
-            title={
-              readiness.isValid
-                ? 'Proceed to full specification review'
-                : 'Complete required Name, Instructions, and valid Runtime port to review'
-            }
-            onClick={onGoToReview}
-          >
-            Review and build
-          </button>
-        </div>
-      </footer>
-    </section>
+    </div>
   );
 };

@@ -65,12 +65,26 @@ npm run dev
 | **Network & Contract** | `frontend/src/builder/compileSpec.ts` | **Single translation boundary** from rich `AgentSpec` to service-defined `configuration` |
 | **Network & Contract** | `frontend/src/builder/client.ts`, `config.ts`, `types.ts`, `mockClient.ts` | Swappable `BuilderClient` interface and mock transports |
 | **State Orchestration** | `frontend/src/state/studioStore.ts` | Consumes only `BuildEvent`s and manages UI specification & revisions |
+| **Conversation logic** | `frontend/src/conversation/*` | Pure functions: tailored clarifying questions (`clarify.ts`, `domain.ts`), follow-up interpreter (`followUp.ts`), instruction drafting (`instructions.ts`), next-step chips (`nextSteps.ts`) |
 | **Pure UI** | `frontend/src/components/*`, `frontend/src/pages/NewAgentPage.tsx`, `frontend/src/hub/*`, `frontend/src/styles/*` | Presentational components, CSS tokens, and sample Component Hub data |
 | **Simulator Backend** | `backend/src/*` | Express simulator exporting `createApp` (`server.ts`) and listener (`main.ts`) |
 
 > **Contract adaptation note:** `frontend/src/builder/compileSpec.ts` is the **single file to adapt** when the real builder service adds native support for runtime profiles, workflow graphs, or source publication. Do not add non-contract fields to the backend simulator; keep changes documented here so swapping to the real service remains a single-constant change.
 
 ---
+
+## Studio layout and conversation
+
+The authoring screen follows a studio-style layout: a collapsible **side nav** (Build is live; Test, Deploy, Monitor, Security and Governance are visible but disabled), a **top bar** (agent name, lifecycle, Describe → Review → Build steps, **Review and build**), and three columns once a conversation starts:
+
+1. **Chat**: messages, one-at-a-time clarifying questions, Component Hub suggestions, next-step chips and the composer (Enter sends, Shift+Enter adds a line).
+2. **Workspace**: the editable **Specification** (with a section index) or the **Code** tab, which shows the compiled `configuration.json`, the composed system prompt and the request body.
+3. **Run settings**: model, temperature, output length, runtime profile and container settings. Toggle it from the top bar.
+
+How the conversation behaves:
+
+- **Clarifying questions are tailored.** `planClarifyingQuestions` detects the agent's domain (credit analysis, document review, incident response, research, reconciliation, support, or general), skips anything the brief already answers, marks a recommended answer, and lets you pick several data sources or boundaries. Builder questions it cannot classify are shown word for word.
+- **Follow-ups are interpreted, not appended.** `interpretFollowUp` applies every request in a message ("use the fast model and add web search. Never give investment advice"): Hub components, tone, model and tuning, port and registry, approvals and subagents, boundaries, output format, callers, task, variables and publication. Questions ("what tools does it have?") are answered without changing the spec, and anything else becomes an explicit rule under *Additional rules*. Each turn lists its changes as chips that jump to the field, with **Undo**.
 
 ## Testing
 
