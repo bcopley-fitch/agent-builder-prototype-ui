@@ -182,3 +182,69 @@ export const ArrowLeftIcon: React.FC<IconProps> = ({ size = 15 }) => (
 );
 
 
+
+/* Line icons for the studio shell (24px grid, 1.8 stroke). */
+const Line: React.FC<IconProps & { d: string | string[] }> = ({ size = 18, d }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    {(Array.isArray(d) ? d : [d]).map((p) => (
+      <path key={p} d={p} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    ))}
+  </svg>
+);
+
+/** Four-point sparkle filled with the brand gradient. */
+export const BrandSparkIcon: React.FC<IconProps> = ({ size = 22 }) => {
+  // Unique per instance: a gradient defined inside a hidden SVG cannot be referenced by others.
+  const gradId = `brand-spark-${React.useId().replace(/:/g, '')}`;
+  return (
+  <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+    <defs>
+      <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stopColor="#4285f4" />
+        <stop offset="0.55" stopColor="#9b72cb" />
+        <stop offset="1" stopColor="#d96570" />
+      </linearGradient>
+    </defs>
+    <path
+      d="M12 2c.6 4.8 3.2 8.4 10 10-6.8 1.6-9.4 5.2-10 10-.6-4.8-3.2-8.4-10-10 6.8-1.6 9.4-5.2 10-10z"
+      fill={`url(#${gradId})`}
+    />
+  </svg>
+  );
+};
+
+export const MenuIcon: React.FC<IconProps> = (p) => <Line {...p} d="M4 7h16M4 12h16M4 17h16" />;
+export const PlusIcon: React.FC<IconProps> = (p) => <Line {...p} d="M12 5v14M5 12h14" />;
+export const SendIcon: React.FC<IconProps> = (p) => <Line {...p} d={['M12 19V5', 'M6 11l6-6 6 6']} />;
+export const TuneIcon: React.FC<IconProps> = (p) => (
+  <Line {...p} d={['M4 7h9', 'M17 7h3', 'M4 17h3', 'M11 17h9', 'M15 5v4', 'M9 15v4']} />
+);
+export const GridIcon: React.FC<IconProps> = (p) => (
+  <Line {...p} d={['M4 4h7v7H4z', 'M13 4h7v7h-7z', 'M4 13h7v7H4z', 'M13 13h7v7h-7z']} />
+);
+export const BeakerIcon: React.FC<IconProps> = (p) => (
+  <Line {...p} d={['M9 3h6', 'M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3', 'M7.5 15h9']} />
+);
+export const RocketIcon: React.FC<IconProps> = (p) => (
+  <Line
+    {...p}
+    d={[
+      'M5 15c-1.5 1.5-2 4-2 6 2 0 4.5-.5 6-2',
+      'M9 15l-3-3c1-4 4.5-8 12-9-1 7.5-5 11-9 12z',
+      'M14.5 9.5a1.5 1.5 0 1 0 0-.01',
+    ]}
+  />
+);
+export const PulseIcon: React.FC<IconProps> = (p) => <Line {...p} d="M3 12h4l2-6 4 12 2-6h6" />;
+export const ShieldIcon: React.FC<IconProps> = (p) => <Line {...p} d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z" />;
+export const ScaleIcon: React.FC<IconProps> = (p) => (
+  <Line {...p} d={['M12 4v16', 'M7 20h10', 'M5 8h14', 'M5 8l-3 6a3 3 0 0 0 6 0L5 8', 'M19 8l-3 6a3 3 0 0 0 6 0l-3-6']} />
+);
+export const UndoIcon: React.FC<IconProps> = (p) => <Line {...p} d={['M9 14L4 9l5-5', 'M4 9h10a6 6 0 0 1 0 12h-3']} />;
+export const PanelRightIcon: React.FC<IconProps> = (p) => (
+  <Line {...p} d={['M4 5h16v14H4z', 'M15 5v14']} />
+);
+export const ChevronDownIcon: React.FC<IconProps> = (p) => <Line {...p} d="M6 9l6 6 6-6" />;
+export const DocIcon: React.FC<IconProps> = (p) => (
+  <Line {...p} d={['M6 3h8l4 4v14H6z', 'M14 3v4h4', 'M9 12h6', 'M9 16h6']} />
+);
